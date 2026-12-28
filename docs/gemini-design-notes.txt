@@ -1,0 +1,48 @@
+### 1. Live Public Reddit Data & CORS (Dec 2026 Constraints)
+
+A purely static `github.io` app **cannot** reliably pull live public Reddit feeds directly from the browser anymore: unauthenticated `.json` returns `403`, RSS shut down (Nov 2026), `old.reddit` gates behind login, browser CORS blocks cross-origin reads, and generic CORS proxies hit datacenter-IP blocks against Reddit directly.
+
+Isolate fetching behind a pluggable `DataProvider` interface (`getFeed`, `getComments`, `search`, `getUser`) with these realistic options:
+
+- **Thin CORS proxy + managed Reddit API (best for live data):** Keep the app static on GitHub Pages, and add a tiny Cloudflare/Netlify Worker as an optional user-configured endpoint. It sets `Access-Control-Allow-Origin: https://phart4420-cmd.github.io`, hides API keys, caches responses (5–15 min), and fetches from a licensed/managed data layer (e.g., FetchLayer or similar).
+- **Pre-existing OAuth PKCE (short-term only):** If you already hold a registered Reddit client ID, `oauth.reddit.com` works with an explicit redirect URI matching Pages. Note: new public API registrations closed Oct 31, 2026, and legacy access phases out Jan–Mar 2027.
+- **Archive APIs with fallback (free, non-live):** Query community indices (e.g., Arctic Shift / PullPush) with automatic fallback and `IndexedDB` caching. Expect rate limits, downtime, and lag—usable for subreddit history/search, not real-time `r/popular` or `Rising`.
+- **Custom endpoint + demo mode:** Let users paste a self-hosted bridge URL in Settings and ship bundled mock JSON so the PWA works offline and stays testable.
+
+---
+
+### 2. Recommended App Architecture (Vanilla JS)
+
+**State model (`localStorage`, debounced):**
+```js
+{
+  activeTabId: "t1",
+  theme: "system",
+  providerUrl: "",
+  tabs: [{
+    id: "t1",
+    title: "r/pics · Top",
+    route: { type: "feed", target: "pics", sort: "top", time: "day" },
+    cursor: null,     // pagination token
+    scrollY: 0,
+    history: []       // per-tab back stack
+  }]
+}
+```
+Keep only lightweight tab state in `localStorage` (5 MB limit). Cache fetched post lists, comments, and thumbnails in `IndexedDB` (or an in-memory LRU cache) keyed by `route + sort + time`.
+
+**Routing:** Use hash routing (`#/tab/:id/r/pics?sort=top&t=day`) so GitHub Pages subpath reloads never 404. Normal taps push onto `tab.history`; long-press or "Open in new tab" creates a new tab and appends it to `tabs` (with an optional "switch immediately" toast).
+
+**Rendering & PWA:**
+- Mount **one** active `<main>` view inside a persistent shell (header, tab strip, grid-switcher overlay). Unmounting inactive tab DOMs prevents iOS memory kills on large comment trees.
+- Restore `scrollY` inside `requestAnimationFrame` right after cached posts render.
+- Scope the Service Worker strictly to `/multitab-reddit/`: cache-first for app shell/CSS/JS, network-first (or stale-while-revalidate) for API calls.
+
+---
+
+### 3. iPhone-First Multi-Tab UX Polish
+
+- **Safe areas & viewport:** Use `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">`, size the shell with `100dvh`, and pad chrome using `env(safe-area-inset-top)` and `env(safe-area-inset-bottom)`.
+- **Thumb-zone navigation:** Put the horizontal tab strip and grid-switcher button at the bottom (Safari-style) with `>=44×44px` tap targets. Show compact 2-column preview cards in the grid switcher with swipe-to-close and an Undo toast.
+- **Media & scrolling:** Build image galleries with `overflow-x: auto; scroll-snap-type: x mandatory`, lazy-load thumbnails, and open full-res images in a pinch-zoom lightbox with `overscroll-behavior: contain`.
+- **iOS PWA specifics:** Add `apple-touch-icon`, `apple-mobile-web-app-capable="yes"`, and `black-translucent` status bar style. Keep search/input `font-size >= 16px` to prevent Safari auto-zoom. Drive dark mode (plus optional OLED true-black) via CSS custom properties honoring `prefers-color-scheme`.

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0f12">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="MultiTab for Reddit: browse Reddit with multiple persistent tabs, just like a desktop browser.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="MultiTab">
+  <title>MultiTab for Reddit</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <button class="icon-btn" id="btn-menu" aria-label="Menu and subreddits">
+      <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-back" aria-label="Back in this tab">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <div class="title-wrap">
+      <div class="app-name">MultiTab</div>
+      <button class="route-title" id="route-title" title="Go to a subreddit">r/popular</button>
+    </div>
+    <button class="icon-btn" id="btn-search" aria-label="Search">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-refresh" aria-label="Refresh">
+      <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
+    </button>
+    <button class="icon-btn tabs-btn" id="btn-tabs" aria-label="Show all tabs">
+      <span id="tab-count">1</span>
+    </button>
+  </header>
+
+  <nav class="tabstrip" id="tabstrip" aria-label="Open tabs"></nav>
+
+  <main id="views" class="views"></main>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <!-- Side menu -->
+  <div class="scrim" id="scrim" hidden></div>
+  <aside class="drawer" id="drawer" aria-label="Subreddits" hidden>
+    <div class="drawer-head">
+      <strong>Browse</strong>
+      <button class="icon-btn" data-close="drawer" aria-label="Close menu"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <form class="goto" id="goto-form" autocomplete="off">
+      <input id="goto-input" type="text" placeholder="Go to subreddit, u/user, or paste a Reddit link" enterkeyhint="go">
+      <button type="submit" class="pill-btn">Go</button>
+    </form>
+    <div class="drawer-section">
+      <div class="drawer-label">Feeds</div>
+      <div class="chip-list" id="feed-list"></div>
+    </div>
+    <div class="drawer-section">
+      <div class="drawer-label">Favorites <span class="muted">(tap star on a feed to add)</span></div>
+      <div class="chip-list" id="fav-list"></div>
+    </div>
+    <div class="drawer-section">
+      <div class="drawer-label">Appearance</div>
+      <div class="seg" id="theme-seg">
+        <button data-theme-choice="dark">Dark</button>
+        <button data-theme-choice="light">Light</button>
+      </div>
+    </div>
+    <div class="drawer-section">
+      <div class="drawer-label">Layout</div>
+      <div class="seg" id="layout-seg">
+        <button data-layout="card">Card</button>
+        <button data-layout="compact">Compact</button>
+        <button data-layout="grid">Grid</button>
+      </div>
+    </div>
+    <div class="drawer-section small muted" id="data-status"></div>
+    <div class="drawer-section">
+      <button class="text-btn danger" id="btn-reset">Close all tabs and reset</button>
+    </div>
+  </aside>
+
+  <!-- Search -->
+  <div class="sheet search-sheet" id="search-sheet" hidden>
+    <form id="search-form" class="search-form" autocomplete="off">
+      <input id="search-input" type="search" placeholder="Search Reddit" enterkeyhint="search">
+      <button type="button" class="text-btn" id="search-cancel">Cancel</button>
+    </form>
+    <label class="check-row" id="search-scope-row"><input type="checkbox" id="search-scope"> <span id="search-scope-label">Search only this subreddit</span></label>
+  </div>
+
+  <!-- Tab switcher -->
+  <section class="switcher" id="switcher" hidden aria-label="Tab switcher">
+    <div class="switcher-head">
+      <strong><span id="switcher-count">1</span> tabs</strong>
+      <div class="switcher-actions">
+        <button class="text-btn" id="btn-close-others">Close others</button>
+        <button class="pill-btn" id="switcher-done">Done</button>
+      </div>
+    </div>
+    <div class="switcher-grid" id="switcher-grid"></div>
+    <div class="switcher-foot">
+      <button class="fab" id="btn-new-tab" aria-label="New tab">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>New Tab</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- Lightbox -->
+  <div class="lightbox" id="lightbox" hidden>
+    <button class="icon-btn lb-close" id="lb-close" aria-label="Close image"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button class="icon-btn lb-nav lb-prev" id="lb-prev" aria-label="Previous image"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="lb-stage" id="lb-stage"><img id="lb-img" alt=""></div>
+    <button class="icon-btn lb-nav lb-next" id="lb-next" aria-label="Next image"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <div class="lb-caption" id="lb-caption"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
