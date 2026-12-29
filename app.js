@@ -364,8 +364,436 @@
     return root.innerHTML;
   }
 
+  // ---------- Reddit account ----------
+  const REDDIT_CLIENT_ID = String((window.MULTITAB_CONFIG && window.MULTITAB_CONFIG.REDDIT_CLIENT_ID) || "").trim();
+  const REDDIT_REDIRECT_URI = "https://phart4420-cmd.github.io/multitab-reddit/";
+  const AUTH_KEY = "multitab-reddit-auth-v1";
+  const OAUTH_STATE_KEY = "multitab-reddit-oauth-state-v1";
+
+  function storageGet(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function storageRemove(key) { try { localStorage.removeItem(key); } catch (e) { /* ignore */ } }
+  function readStoredAuth() {
+    try {
+      const a = JSON.parse(storageGet(AUTH_KEY) || "null");
+      if (a && typeof a.accessToken === "string" && a.accessToken && Number(a.expiresAt) > 0 && REDDIT_CLIENT_ID && a.clientId === REDDIT_CLIENT_ID) return a;
+    } catch (e) { /* ignore corrupt auth */ }
+    return null;
+  }
+  let auth = readStoredAuth();
+  let authGeneration = 0;
+  let authMessage = "";
+  let subscriptions = [];
+  let subscriptionsStatus = "";
+  let expiryTimer = null;
+  let accountBooted = false;
+
+  function isSignedIn() { return !!(auth && auth.accessToken && auth.expiresAt > Date.now()); }
+  function persistAuth() {
+    if (!auth) { storageRemove(AUTH_KEY); return; }
+    localStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+  }
+
+  function consumeOAuthCallback() {
+    const hash = location.hash || "";
+    if (hash.length < 2) return false;
+    const params = new URLSearchParams(hash.slice(1));
+    if (!params.has("access_token") && !(params.has("error") && params.has("state"))) return false;
+    history.replaceState(null, "", location.pathname + location.search);
+    let pending = null;
+    try { pending = JSON.parse(storageGet(OAUTH_STATE_KEY) || "null"); } catch (e) { /* invalid pending login */ }
+    storageRemove(OAUTH_STATE_KEY);
+    if (!pending || !pending.state || params.get("state") !== pending.state || !pending.createdAt || Date.now() - pending.createdAt > 15 * 60 * 1000) {
+      authMessage = "Reddit login could not be verified. Please try logging in again.";
+      return true;
+    }
+    if (params.has("error")) {
+      authMessage = params.get("error") === "access_denied" ? "Reddit login was cancelled." : "Reddit could not complete the login. Please try again.";
+      return true;
+    }
+    const accessToken = params.get("access_token");
+    const expiresIn = Number(params.get("expires_in"));
+    const tokenType = params.get("token_type") || "bearer";
+    if (!REDDIT_CLIENT_ID || pending.clientId !== REDDIT_CLIENT_ID || !accessToken || !Number.isFinite(expiresIn) || expiresIn <= 0 || tokenType.toLowerCase() !== "bearer") {
+      authMessage = "Reddit returned an invalid login response. Please try again.";
+      return true;
+    }
+    const next = { accessToken, expiresAt: Date.now() + expiresIn * 1000, scope: params.get("scope") || "", username: "", clientId: REDDIT_CLIENT_ID };
+    try {
+      localStorage.setItem(AUTH_KEY, JSON.stringify(next));
+      auth = next;
+      authGeneration++;
+      authMessage = "";
+      subscriptions = [];
+      subscriptionsStatus = "";
+    } catch (e) {
+      authMessage = "Login could not be saved because browser storage is unavailable.";
+    }
+    return true;
+  }
+
+  function startLogin() {
+    if (!REDDIT_CLIENT_ID) {
+      authMessage = "Reddit login isn't set up yet. Add a Reddit client ID to config.js to enable it.";
+      renderAccount();
+      openDrawer();
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      const nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      localStorage.setItem(OAUTH_STATE_KEY, JSON.stringify({ state: nonce, createdAt: Date.now(), clientId: REDDIT_CLIENT_ID }));
+      try {
+        const cur = activeTab();
+        const el = viewEls.get(cur.id);
+        if (el) cur.scroll = el.scrollTop;
+        localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      } catch (e) { /* tab state is optional */ }
+      const params = new URLSearchParams({
+        client_id: REDDIT_CLIENT_ID,
+        response_type: "token",
+        state: nonce,
+        redirect_uri: REDDIT_REDIRECT_URI,
+        scope: "identity read mysubreddits",
+      });
+      location.assign("https://www.reddit.com/api/v1/authorize?" + params.toString());
+    } catch (e) {
+      authMessage = "Could not start Reddit login. Check that this browser allows site storage and try again.";
+      renderAccount();
+      openDrawer();
+    }
+  }
+
+  function renderAccount() {
+    const box = $("#reddit-account");
+    if (!box) return;
+    box.innerHTML = "";
+    if (isSignedIn()) {
+      const row = document.createElement("div");
+      row.className = "account-row";
+      const name = document.createElement("button");
+      name.type = "button";
+      name.className = "account-name";
+      name.textContent = auth.username ? "u/" + auth.username : "Signed in to Reddit";
+      name.disabled = !auth.username;
+      name.addEventListener("click", () => {
+        if (isSignedIn() && auth.username) { navigate(activeTab(), { kind: "user", user: auth.username }); closeDrawer(); }
+      });
+      const out = document.createElement("button");
+      out.type = "button";
+      out.className = "pill-btn";
+      out.id = "btn-reddit-logout";
+      out.textContent = "Log out";
+      out.addEventListener("click", () => endSession("You have logged out of Reddit."));
+      row.append(name, out);
+      box.appendChild(row);
+    } else {
+      const login = document.createElement("button");
+      login.type = "button";
+      login.id = "btn-reddit-login";
+      login.className = "pill-btn primary account-login";
+      login.textContent = "Log in with Reddit";
+      login.addEventListener("click", startLogin);
+      box.appendChild(login);
+      if (!REDDIT_CLIENT_ID && !authMessage) {
+        const p = document.createElement("p");
+        p.className = "account-message";
+        p.textContent = "Reddit login isn't set up yet.";
+        box.appendChild(p);
+      }
+    }
+    if (authMessage) {
+      const p = document.createElement("p");
+      p.className = "account-message";
+      p.textContent = authMessage;
+      box.appendChild(p);
+    }
+    renderSubscriptions();
+    const hint = $("#add-sub-hint");
+    if (hint) hint.textContent = isSignedIn()
+      ? "Any subreddit loads live while you're logged in."
+      : "Saved subreddits stay in Favorites. Log in with Reddit to load any subreddit live.";
+  }
+
+  function renderSubscriptions() {
+    const section = $("#subscriptions-section");
+    const list = $("#subscriptions-list");
+    if (!section || !list) return;
+    section.hidden = !isSignedIn();
+    list.innerHTML = "";
+    if (!isSignedIn()) return;
+    if (subscriptions.length) {
+      subscriptions.forEach((s) => list.appendChild(chip("r/" + s, feedRoute(s))));
+    } else {
+      const p = document.createElement("span");
+      p.className = "muted small";
+      p.textContent = subscriptionsStatus || "Loading your subreddits…";
+      list.appendChild(p);
+    }
+  }
+
+  function scheduleExpiry() {
+    clearTimeout(expiryTimer);
+    expiryTimer = null;
+    if (!auth) return;
+    const delay = Math.max(0, auth.expiresAt - Date.now());
+    expiryTimer = setTimeout(checkExpiry, Math.min(delay + 50, 2147483647));
+  }
+
+  function clearTabContent() {
+    state.tabs.forEach((t) => {
+      loading.delete(t.id);
+      t.posts = [];
+      t.detail = null;
+      t.after = null;
+      t.error = null;
+      t.sourceNote = "";
+      t.fetchedAt = null;
+      t.loading = false;
+      t.loadingMore = false;
+      t.privateData = false;
+    });
+    lastClosed = null;
+    $("#toast").hidden = true;
+    $("#lightbox").hidden = true;
+    const lbContent = $("#lightbox");
+    if (lbContent) lbContent.querySelectorAll("img").forEach((img) => img.removeAttribute("src"));
+  }
+
+  function resetViewsForAuth() {
+    clearTabContent();
+    state.authData = isSignedIn();
+    if (!accountBooted) return;
+    renderAccount();
+    renderAll();
+    if (!$("#drawer").hidden) renderDrawer();
+    if (!$("#switcher").hidden) renderSwitcher();
+    state.tabs.forEach((t) => loadTab(t, { restoreScroll: t.scroll || 0 }));
+    flushState();
+  }
+
+  function flushState() {
+    clearTimeout(saveTimer);
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+    catch (e) {
+      try {
+        const slim = { ...state, tabs: state.tabs.map((t) => ({ ...t, posts: [], detail: null, after: null })) };
+        localStorage.setItem(STORE_KEY, JSON.stringify(slim));
+      } catch (e2) { try { localStorage.removeItem(STORE_KEY); } catch (e3) { /* ignore */ } }
+    }
+  }
+
+  function endSession(message) {
+    auth = null;
+    authGeneration++;
+    storageRemove(AUTH_KEY);
+    storageRemove(OAUTH_STATE_KEY);
+    subscriptions = [];
+    subscriptionsStatus = "";
+    authMessage = message || "";
+    scheduleExpiry();
+    resetViewsForAuth();
+  }
+
+  function checkExpiry() {
+    if (auth && auth.expiresAt <= Date.now()) {
+      endSession("Your Reddit session expired. Log in again to load live Reddit.");
+      return;
+    }
+    scheduleExpiry();
+  }
+
+  async function oauthFetch(pathOrUrl) {
+    checkExpiry();
+    if (!isSignedIn()) {
+      const e = new Error("Log in with Reddit to continue.");
+      e.status = 401;
+      throw e;
+    }
+    const url = new URL(pathOrUrl, "https://oauth.reddit.com");
+    if (url.origin !== "https://oauth.reddit.com") throw new Error("Invalid Reddit API address");
+    const generation = authGeneration;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const res = await fetch(url.href, {
+        signal: ctrl.signal,
+        credentials: "omit",
+        cache: "no-store",
+        headers: { Authorization: "Bearer " + auth.accessToken },
+      });
+      if (generation !== authGeneration) throw sessionChanged();
+      if (res.status === 401) {
+        endSession("Your Reddit session expired or was revoked. Log in again to load live Reddit.");
+        const e = new Error("Your Reddit session expired. Log in again.");
+        e.status = 401;
+        throw e;
+      }
+      if (!res.ok) {
+        let message = "Reddit could not load this page (error " + res.status + ").";
+        if (res.status === 403) message = "Reddit denied access to this page. The community may be private, banned, or restricted.";
+        else if (res.status === 404) message = "Reddit couldn't find this page. Check the subreddit name or try another page.";
+        else if (res.status === 429) message = "Reddit is limiting requests right now. Wait a minute and try again.";
+        const e = new Error(message);
+        e.status = res.status;
+        try {
+          const body = await res.json();
+          if (body && body.reason === "private") e.message = "This subreddit is private, and your Reddit account doesn't have access.";
+          else if (body && body.reason === "banned") e.message = "This subreddit has been banned.";
+        } catch (ignore) { /* no JSON body */ }
+        if (generation !== authGeneration) throw sessionChanged();
+        throw e;
+      }
+      const json = await res.json();
+      if (generation !== authGeneration) throw sessionChanged();
+      return json;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function sessionChanged() {
+    const e = new Error("Reddit session changed.");
+    e.sessionChanged = true;
+    return e;
+  }
+
+  async function loadAccount() {
+    if (!isSignedIn()) return;
+    const generation = authGeneration;
+    const me = oauthFetch("/api/v1/me?raw_json=1").then((data) => {
+      if (generation !== authGeneration) return;
+      if (!data || typeof data.name !== "string" || !data.name) {
+        endSession("Reddit did not return your account. Please log in again.");
+        return;
+      }
+      auth.username = data.name;
+      try { persistAuth(); } catch (e) { /* keep in memory */ }
+      renderAccount();
+    }).catch((e) => {
+      if (generation !== authGeneration || e.sessionChanged) return;
+      authMessage = "Could not load your Reddit username. You can refresh the page to try again.";
+      renderAccount();
+    });
+
+    const subs = (async () => {
+      const found = [];
+      const seen = new Set();
+      const cursors = new Set();
+      let after = "";
+      subscriptionsStatus = "";
+      renderSubscriptions();
+      try {
+        for (let page = 0; page < 20; page++) {
+          const q = new URLSearchParams({ limit: "100", raw_json: "1" });
+          if (after) q.set("after", after);
+          const json = await oauthFetch("/subreddits/mine/subscriber?" + q.toString());
+          if (generation !== authGeneration) return;
+          const children = json && json.data && Array.isArray(json.data.children) ? json.data.children : [];
+          children.forEach((c) => {
+            const s = c && c.data && c.data.display_name;
+            if (s && /^[A-Za-z0-9_]+$/.test(s) && !seen.has(s.toLowerCase())) {
+              seen.add(s.toLowerCase());
+              found.push(s);
+            }
+          });
+          after = json && json.data && json.data.after;
+          if (!after || cursors.has(after)) break;
+          cursors.add(after);
+        }
+        subscriptions = found.sort((a, b) => a.localeCompare(b));
+        subscriptionsStatus = subscriptions.length ? "" : "You aren't subscribed to any subreddits yet.";
+      } catch (e) {
+        if (generation !== authGeneration || e.sessionChanged) return;
+        subscriptions = found.sort((a, b) => a.localeCompare(b));
+        subscriptionsStatus = "Could not load your subscribed subreddits. Refresh to try again.";
+      }
+      renderSubscriptions();
+    })();
+    await Promise.all([me, subs]);
+  }
+
+  function oauthUrl(route, after) {
+    if (route.kind === "post") {
+      if (!/^[a-z0-9]+$/i.test(String(route.id || ""))) throw new Error("Invalid Reddit post");
+      const sub = route.sub && /^[A-Za-z0-9_]+$/.test(route.sub) ? "/r/" + encodeURIComponent(route.sub) : "";
+      return "https://oauth.reddit.com" + sub + "/comments/" + encodeURIComponent(route.id) + ".json?raw_json=1&limit=200";
+    }
+    if (route.kind === "user") {
+      const q = new URLSearchParams({ raw_json: "1", limit: "25" });
+      if (after) q.set("after", after);
+      return "https://oauth.reddit.com/user/" + encodeURIComponent(route.user) + "/submitted.json?" + q.toString();
+    }
+    const anon = redditJsonUrl(route, after);
+    if (!anon.startsWith("https://www.reddit.com/")) throw new Error("Invalid Reddit route");
+    return "https://oauth.reddit.com" + anon.slice("https://www.reddit.com".length);
+  }
+
+  function parseRedditJson(route, json) {
+    if (route.kind === "post" && Array.isArray(json) && json[0] && json[1] && json[0].data && json[1].data && json[0].data.children && json[0].data.children[0]) {
+      const post = fromRedditPost(json[0].data.children[0].data);
+      return { detail: { post, comments: fromRedditComments(json[1].data.children, post.author) }, source: "reddit" };
+    }
+    if (route.kind !== "post" && json && json.data && Array.isArray(json.data.children)) {
+      return { posts: json.data.children.filter((c) => c.kind === "t3").map((c) => fromRedditPost(c.data)), after: json.data.after, source: "reddit" };
+    }
+    throw new Error("Reddit returned an unexpected response.");
+  }
+
+  async function loadSnapshot(route, after, errors) {
+    const cp = cachePath(route, after);
+    if (cp) {
+      try {
+        const res = await fetchWithTimeout(cp + "?v=" + Math.floor(Date.now() / 600000), 10000);
+        if (res.ok) {
+          const json = await res.json();
+          if (route.kind === "post") return { detail: { post: json.post, comments: json.comments || [] }, source: "snapshot", fetchedAt: json.fetchedAt };
+          return { posts: json.posts || [], after: json.after || null, source: "snapshot", fetchedAt: json.fetchedAt };
+        }
+        errors.push("snapshot " + res.status);
+      } catch (e) { errors.push("snapshot unavailable"); }
+    }
+    if (route.kind === "search" && !after) {
+      const hits = await searchCache(route.q, route.sub);
+      if (hits.length) return { posts: hits, after: null, source: "snapshot-search" };
+    }
+    if (route.kind === "user" && !after) {
+      const hits = await searchCache("", route.user, true);
+      if (hits.length) return { posts: hits, after: null, source: "snapshot-search" };
+    }
+    return null;
+  }
+
   async function loadRoute(route, after) {
     const errors = [];
+    checkExpiry();
+    if (isSignedIn()) {
+      const generation = authGeneration;
+      try {
+        const json = await oauthFetch(oauthUrl(route, after));
+        return { ...parseRedditJson(route, json), authenticated: true };
+      } catch (e) {
+        if (e.sessionChanged) throw e;
+        if (e.status === 401) {
+          const current = authGeneration;
+          const snap = await loadSnapshot(route, after, errors);
+          if (current !== authGeneration) throw sessionChanged();
+          if (snap) return snap;
+          throw e;
+        }
+        if (generation !== authGeneration) throw sessionChanged();
+        // Show Reddit's answer for private or missing communities. For temporary failures, use a saved snapshot if available.
+        if (!e.status || e.status === 429 || e.status >= 500) {
+          const snap = await loadSnapshot(route, after, errors);
+          if (generation !== authGeneration) throw sessionChanged();
+          if (snap) return { ...snap, liveError: e.status ? e.message : "Live Reddit is unavailable right now." };
+        }
+        if (!e.status && e.name !== "AbortError" && !(e instanceof TypeError)) throw e;
+        if (!e.status) throw new Error("Live Reddit is unavailable right now. Check your connection and try again.");
+        throw e;
+      }
+    }
+
     try {
       const res = await fetchWithTimeout(redditJsonUrl(route, after), 6000);
       if (res.ok) {
@@ -396,27 +824,8 @@
       } catch (e) { errors.push("mirror unreachable"); }
     }
 
-    const cp = cachePath(route, after);
-    if (cp) {
-      try {
-        const res = await fetchWithTimeout(cp + "?v=" + Math.floor(Date.now() / 600000), 10000);
-        if (res.ok) {
-          const json = await res.json();
-          if (route.kind === "post") return { detail: { post: json.post, comments: json.comments || [] }, source: "snapshot", fetchedAt: json.fetchedAt };
-          return { posts: json.posts || [], after: json.after || null, source: "snapshot", fetchedAt: json.fetchedAt };
-        }
-        errors.push("snapshot " + res.status);
-      } catch (e) { errors.push("snapshot unavailable"); }
-    }
-
-    if (route.kind === "search" && !after) {
-      const hits = await searchCache(route.q, route.sub);
-      if (hits.length) return { posts: hits, after: null, source: "snapshot-search" };
-    }
-    if (route.kind === "user" && !after) {
-      const hits = await searchCache("", route.user, true);
-      if (hits.length) return { posts: hits, after: null, source: "snapshot-search" };
-    }
+    const snapshot = await loadSnapshot(route, after, errors);
+    if (snapshot) return snapshot;
     const err = new Error("Could not load Reddit data");
     err.details = errors;
     throw err;
@@ -576,16 +985,21 @@
     const r = tab.route;
     const redditUrl = "https://www.reddit.com" + redlibPath(r);
     const what = r.kind === "post" ? "this post" : headingFor(r);
-    let why = "This page isn't in the snapshot yet.";
-    if (r.kind === "feed") why = "This subreddit or sort isn't in the snapshot yet. Try r/popular, r/all, or one of the subreddits in the menu.";
-    if (r.kind === "post") why = "This post's comments aren't in the snapshot yet. Posts from the cached feeds have comments.";
-    if (r.kind === "search") why = "Nothing in the cached snapshot matched this search.";
-    if (r.kind === "user") why = "No posts by this user are in the cached snapshot.";
+    let why = "This page isn't in the saved snapshot.";
+    if (r.kind === "feed") why = "There's no saved snapshot for " + routeTitle(r) + " with this sort.";
+    if (r.kind === "post") why = "This post's comments aren't in the saved snapshot yet.";
+    if (r.kind === "search") why = "Nothing in the saved snapshot matched this search.";
+    if (r.kind === "user") why = "No posts by this user are in the saved snapshot.";
+    const signed = isSignedIn();
+    const message = signed
+      ? ((tab.error && tab.error !== "Could not load Reddit data") ? tab.error : "Live Reddit could not load this page. Try again.")
+      : why + " Logging in with Reddit lets you load any subreddit live, along with posts, comments, search, and user pages.";
     return `<div class="state">
       <h3>Couldn't load ${escapeHtml(what)}</h3>
-      <p>Reddit blocks direct browser requests from other sites, so this app reads live Reddit data from a snapshot that refreshes automatically. ${why}</p>
+      <p>${escapeHtml(message)}</p>
       <div class="row">
-        <button class="pill-btn primary" data-act="retry">Retry</button>
+        ${signed ? "" : '<button class="pill-btn primary" data-act="login">Log in with Reddit</button>'}
+        <button class="pill-btn ${signed ? "primary" : ""}" data-act="retry">Retry</button>
         <a class="pill-btn" href="${escapeHtml(redditUrl)}" target="_blank" rel="noopener">Open on Reddit</a>
       </div>
     </div>`;
@@ -724,14 +1138,18 @@
   }
 
   async function loadTab(tab, opts = {}) {
+    checkExpiry();
+    const generation = authGeneration;
     const token = Symbol();
     loading.set(tab.id, token);
     tab.loading = true;
+    tab.loadingMore = false;
     tab.error = null;
     renderTab(tab);
     try {
       const res = await loadRoute(tab.route, null);
-      if (loading.get(tab.id) !== token) return;
+      if (loading.get(tab.id) !== token || generation !== authGeneration) return;
+      tab.privateData = !!res.authenticated;
       if (tab.route.kind === "post") {
         tab.detail = res.detail;
         if (res.detail && res.detail.post && !tab.route.title) tab.route.title = res.detail.post.title;
@@ -743,7 +1161,7 @@
       tab.fetchedAt = res.fetchedAt || null;
       tab.sourceNote = sourceNote(res);
     } catch (e) {
-      if (loading.get(tab.id) !== token) return;
+      if (loading.get(tab.id) !== token || generation !== authGeneration) return;
       tab.error = e.message || "Failed";
     } finally {
       if (loading.get(tab.id) === token) {
@@ -760,6 +1178,8 @@
   }
 
   function sourceNote(res) {
+    if (res.liveError) return res.liveError + " Showing a saved snapshot." + (res.fetchedAt ? " Updated " + new Date(res.fetchedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + "." : "");
+    if (res.authenticated) return "Live from Reddit";
     if (res.source === "snapshot" && res.fetchedAt) {
       const d = new Date(res.fetchedAt);
       return "Reddit snapshot updated " + d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -770,18 +1190,23 @@
 
   async function loadMore(tab) {
     if (!tab.after || tab.loadingMore) return;
+    const generation = authGeneration;
+    const route = tab.route;
+    const token = loading.get(tab.id);
     tab.loadingMore = true;
     renderTab(tab);
     try {
       const res = await loadRoute(tab.route, tab.after);
+      if (generation !== authGeneration || route !== tab.route || token !== loading.get(tab.id)) return;
       const ids = new Set(tab.posts.map((p) => p.id));
       (res.posts || []).forEach((p) => { if (!ids.has(p.id)) tab.posts.push(p); });
       tab.after = res.after || null;
     } catch (e) {
+      if (generation !== authGeneration || route !== tab.route || token !== loading.get(tab.id)) return;
       toast("No more pages available for this feed");
       tab.after = null;
     } finally {
-      tab.loadingMore = false;
+      if (generation === authGeneration && route === tab.route && token === loading.get(tab.id)) tab.loadingMore = false;
       renderTab(tab);
       save();
     }
@@ -930,6 +1355,8 @@
       renderTab(tab);
     } else if (act === "more") {
       loadMore(tab);
+    } else if (act === "login") {
+      startLogin();
     } else if (act === "retry") {
       loadTab(tab);
     } else if (act === "back") {
@@ -1035,7 +1462,11 @@
     renderDrawer();
   }
   function closeDrawer() { $("#drawer").hidden = true; $("#scrim").hidden = true; }
+  let drawerRender = 0;
   async function renderDrawer() {
+    checkExpiry();
+    renderAccount();
+    const renderId = ++drawerRender;
     const feeds = $("#feed-list");
     feeds.innerHTML = "";
     ["popular", "all"].forEach((s) => feeds.appendChild(chip("r/" + s, feedRoute(s))));
@@ -1044,6 +1475,7 @@
     if (!state.favorites.length) favs.innerHTML = `<span class="muted">No favorites yet.</span>`;
     state.favorites.forEach((s) => favs.appendChild(chip("r/" + s, feedRoute(s))));
     const idx = await getIndex();
+    if (renderId !== drawerRender) return;
     if (idx) {
       const cached = [...new Set((idx.feeds || []).map((f) => f.split("/")[1]))].filter((s) => s !== "popular" && s !== "all");
       cached.forEach((s) => { if (!state.favorites.map((f) => f.toLowerCase()).includes(s)) feeds.appendChild(chip("r/" + s, feedRoute(s))); });
@@ -1200,15 +1632,103 @@
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
   });
 
+  function normalizeSubreddit(input) {
+    let s = String(input || "").trim();
+    const link = s.match(/^(?:https?:\/\/)?(?:www\.|old\.|new\.|m\.|np\.)?reddit\.com\/r\/([^/?#]+)(?:[/?#].*)?$/i);
+    if (link) s = link[1];
+    else {
+      s = s.replace(/^\/+/, "");
+      s = s.replace(/^r\//i, "");
+      s = s.replace(/\/+$/, "");
+    }
+    return /^[A-Za-z0-9_]{2,21}$/.test(s) ? s : null;
+  }
+
+  $("#add-sub-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = $("#add-sub-input");
+    const error = $("#add-sub-error");
+    const sub = normalizeSubreddit(input.value);
+    if (!sub) {
+      error.textContent = "Enter a subreddit name, such as science or r/science. Use 2–21 letters, numbers, or underscores.";
+      error.hidden = false;
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+      return;
+    }
+    error.hidden = true;
+    input.removeAttribute("aria-invalid");
+    const existing = state.favorites.find((f) => f.toLowerCase() === sub.toLowerCase());
+    const name = existing || sub;
+    if (!existing) state.favorites.push(name);
+    input.value = "";
+    closeDrawer();
+    newTab(feedRoute(name), true);
+    flushState();
+    toast(existing ? "r/" + name + " is already in Favorites" : "Added r/" + name + " to Favorites");
+  });
+  $("#add-sub-input").addEventListener("input", () => {
+    $("#add-sub-error").hidden = true;
+    $("#add-sub-input").removeAttribute("aria-invalid");
+  });
+
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkExpiry(); });
+  window.addEventListener("pageshow", checkExpiry);
+  window.addEventListener("focus", checkExpiry);
+  window.addEventListener("storage", (e) => {
+    if (e.key !== AUTH_KEY && e.key !== null) return;
+    const next = readStoredAuth();
+    const before = auth && auth.accessToken;
+    const after = next && next.accessToken;
+    if (before === after) {
+      if (next && auth && next.username !== auth.username) { auth.username = next.username; renderAccount(); }
+      return;
+    }
+    auth = next && next.expiresAt > Date.now() ? next : null;
+    authGeneration++;
+    subscriptions = [];
+    subscriptionsStatus = "";
+    authMessage = "";
+    scheduleExpiry();
+    resetViewsForAuth();
+    if (isSignedIn()) loadAccount();
+  });
+  window.addEventListener("hashchange", () => {
+    if (!consumeOAuthCallback()) return;
+    scheduleExpiry();
+    resetViewsForAuth();
+    if (isSignedIn() && !auth.username) loadAccount();
+    if (authMessage) openDrawer();
+  });
+
   // ---------- boot ----------
+  const returnedFromLogin = consumeOAuthCallback();
+  if (returnedFromLogin || state.authData !== !!isSignedIn() || (!isSignedIn() && auth)) {
+    if (returnedFromLogin || state.authData) clearTabContent();
+  }
+  if (auth && !isSignedIn()) {
+    auth = null;
+    authMessage = authMessage || "Your Reddit session expired. Log in again to load live Reddit.";
+  }
+  if (!auth) storageRemove(AUTH_KEY);
+  state.authData = isSignedIn();
+  if (!isSignedIn()) {
+    if (state.tabs.some((t) => t.privateData)) clearTabContent();
+  }
   applyPrefs();
+  accountBooted = true;
+  renderAccount();
+  scheduleExpiry();
   renderAll();
   state.tabs.forEach((t) => {
     loadTab(t, { restoreScroll: t.scroll || 0 });
   });
 
+  if (isSignedIn()) loadAccount();
+  if (authMessage) openDrawer();
+
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-    window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+    window.addEventListener("load", () => navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {}));
   }
 
   window.__multitab = { get state() { return state; }, loadRoute };

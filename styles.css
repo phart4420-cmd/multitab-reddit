@@ -332,3 +332,14 @@ input:focus { border-color: var(--accent); }
 @media (min-width: 1000px) {
   .posts, .detail { max-width: 820px; }
 }
+
+/* Reddit account and adding subreddits */
+.account-section { border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+.account-login { width: 100%; min-height: 42px; font-size: 15px; }
+.account-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.account-name { border: 0; background: transparent; padding: 4px 0; font-weight: 700; text-align: left; overflow-wrap: anywhere; min-width: 0; }
+.account-message, .account-error, #add-sub-hint { font-size: 12px; line-height: 1.45; }
+.account-message { color: var(--muted); margin: 8px 0 0; }
+.account-error { color: var(--danger); margin-bottom: 6px; }
+#add-sub-form .goto { margin: 0 0 6px; }
+#subscriptions-section .chip-list { max-height: 280px; overflow-y: auto; }

@@ -15,9 +15,21 @@ Live app: https://phart4420-cmd.github.io/multitab-reddit/
 - **Layouts**: Card, Compact, Grid. Dark mode by default with a light mode toggle.
 - **iPhone**: safe-area insets, standalone PWA manifest and Apple home-screen meta tags.
 
+## Reddit login and adding subreddits
+
+Open the side menu and use **Add subreddit** to enter a name such as `science` or `r/science`. It is saved to Favorites and opens in a new tab. Logged-out users get the saved snapshot when one exists.
+
+Login requires a Reddit client ID. Reddit's [Responsible Builder Policy](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) requires explicit approval for API access. Reddit announced that it would stop accepting new public API access requests on October 31, 2026, and close remaining public API access in March 2027.
+
+If Reddit has approved an **installed app** at https://www.reddit.com/prefs/apps with redirect URI `https://phart4420-cmd.github.io/multitab-reddit/`, put its public client ID in `REDDIT_CLIENT_ID` in `config.js` and deploy. Never add a client secret. Until then, the login button explains that login isn't set up.
+
+The app uses the OAuth implicit grant and requests only `identity`, `read`, and `mysubreddits`. The token expires after the lifetime Reddit returns; the user must then log in again. Logging out removes the token and the loaded account data from this browser.
+
 ## Where the Reddit data comes from
 
-As of December 2026, Reddit returns **403** for anonymous `.json` requests, old Reddit redirects to login, and Reddit **shut down RSS on November 13, 2026**. Public Redlib mirrors still serve Reddit pages to non-browser clients, but they send no CORS headers and show a bot check to browsers, so a GitHub Pages site cannot read them directly. Public CORS proxies were tested and did not return Reddit data.
+When signed in, the app loads feeds, any subreddit, posts and comments, search, and user pages live from `https://oauth.reddit.com`.
+
+For logged-out use: as of December 2026, Reddit returns **403** for anonymous `.json` requests, old Reddit redirects to login, and Reddit **shut down RSS on November 13, 2026**. Public Redlib mirrors still serve Reddit pages to non-browser clients, but they send no CORS headers and show a bot check to browsers, so a GitHub Pages site cannot read them directly. Public CORS proxies were tested and did not return Reddit data.
 
 So the app reads **same-origin snapshots**:
 
@@ -31,7 +43,7 @@ Limitations: subreddits outside the snapshot, and posts whose comments were not 
 
 ## Files
 
-- `index.html`, `styles.css`, `app.js` — the app
+- `index.html`, `styles.css`, `config.js`, `app.js` — the app
 - `manifest.json`, `sw.js`, `icons/` — PWA
 - `scripts/build_cache.py` — snapshot builder
 - `data/` — generated Reddit snapshot
