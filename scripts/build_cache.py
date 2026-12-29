@@ -129,10 +129,10 @@ def clean_html(node, base):
         attrs = dict(el.attrs)
         el.attrs = {}
         if el.name == "a":
-            href = attrs.get("href", "")
+            href = attrs.get("href") or ""
             href = html.unescape(href)
             if href.startswith("/"):
-                href = "https://www.reddit.com" + href if not href.startswith(("/img/", "/preview/", "/vid/", "/packaged/")) else abs_media(href)
+                href = "https://www.reddit.com" + href if not href.startswith(("/img/", "/preview/", "/vid/", "/packaged/")) else (abs_media(href) or "")
             if re.match(r"^(https?:|mailto:)", href, re.I):
                 el["href"] = href
             el["target"] = "_blank"
